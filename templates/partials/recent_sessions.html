@@ -1,0 +1,8 @@
+<section class="section-heading"><div><div class="eyebrow">ACTIVITY</div><h2>Recent sessions</h2></div><a class="text-link" href="{{ url_for('reports') }}">View all reports →</a></section>
+<section class="panel table-panel">
+  {% if recent %}
+  <div class="table-wrap"><table><thead><tr><th>Session</th><th>Date & time</th><th>Top expression estimate</th><th>Faces</th></tr></thead><tbody>
+  {% for r in recent %}<tr><td><span class="session-dot"></span>#{{ r['id'] }}</td><td>{{ r['created_at'].replace('T',' ') }}</td><td><span class="expression-tag">{{ r['dominant_expression'] }}</span></td><td>{{ r['face_count'] }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}<div class="empty-state"><span>▤</span><strong>No sessions yet</strong><p>Your analyzed images will appear here.</p></div>{% endif %}
+</section>

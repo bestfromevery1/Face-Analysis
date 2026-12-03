@@ -1,0 +1,21 @@
+<section class="section-heading"><div><div class="eyebrow">START A SESSION</div><h2>Analyze a face</h2><p>Use an image of yourself or another person who has given permission.</p></div></section>
+<section class="work-grid">
+  <div class="panel upload-panel">
+    <div class="panel-icon">↑</div><h3>Upload an image</h3><p>Choose a clear, front-facing image with good lighting.</p>
+    <form action="{{ url_for('analyze') }}" method="post" enctype="multipart/form-data" id="uploadForm">
+      <label class="dropzone" for="imageInput"><span class="upload-glyph">＋</span><strong id="fileLabel">Choose image to analyze</strong><span>JPG, JPEG, PNG or WEBP · Max 8 MB</span><img id="imagePreview" alt="Selected image preview" hidden></label>
+      <input type="file" name="image" id="imageInput" accept=".jpg,.jpeg,.png,.webp,image/*" required hidden>
+      <button class="button primary full" type="submit">Run expression analysis <span>→</span></button>
+    </form>
+  </div>
+  <div class="panel camera-panel">
+    <div class="panel-icon purple">◎</div><h3>Use your camera</h3><p>Capture a single frame directly from your browser. Camera access requires permission.</p>
+    <div class="camera-box">
+      <video id="cameraVideo" autoplay playsinline muted hidden></video>
+      <div id="cameraPlaceholder" class="camera-placeholder"><span>◉</span><small>Camera preview appears here</small></div>
+    </div>
+    <div class="button-row"><button class="button secondary" id="startCamera" type="button">Enable camera</button><button class="button primary" id="captureCamera" type="button" disabled>Capture & analyze</button></div>
+    <form id="cameraForm" action="{{ url_for('camera') }}" method="post" enctype="multipart/form-data" hidden><input type="file" name="image" id="cameraImage"></form>
+    <p class="small-note" id="cameraMessage">Your browser will ask for camera permission.</p>
+  </div>
+</section>

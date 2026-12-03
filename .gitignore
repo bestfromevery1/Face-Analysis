@@ -1,0 +1,15 @@
+# Python environments and caches
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# User data and local database (do not commit personal images)
+uploads/*
+!uploads/.gitkeep
+face_analysis.db
+*.sqlite
+*.sqlite3
+
+# Local secrets and environment files
+.env
