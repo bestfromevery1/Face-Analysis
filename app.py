@@ -4,6 +4,8 @@ import json
 import sqlite3
 import logging
 import tempfile
+import cv2
+import numpy as np
 
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -22,16 +24,13 @@ from werkzeug.utils import secure_filename
 BASE_DIR = Path(__file__).resolve().parent
 
 TEMP_DIR = Path(tempfile.gettempdir()) / "face-analysis"
-UPLOAD_DIR = TEMP_DIR / "uploads"
+os.environ.setdefault("DEEPFACE_HOME", "/tmp/.deepface")
+UPLOAD_DIR = Path("/tmp/uploads")
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-DB_PATH = Path(
-    os.environ.get(
-        "FACE_APP_DB_PATH",
-        str(TEMP_DIR / "face_analysis.db")
-    )
-)
+
+DB_PATH = Path("/tmp/database.db")
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -106,44 +105,79 @@ def allowed_file(filename):
     )
 
 
-def analyze_image(image_path):
 
-    # Import only when analysis is requested.
-    from deepface import DeepFace
+def analyze_image(path):
+    try:
+        from deepface import DeepFace
 
-    results = DeepFace.analyze(
-        img_path=str(image_path),
-        actions=["emotion"],
-        enforce_detection=True,
-        detector_backend="opencv",
-        silent=True
-    )
+        # Validate image
+        image_bytes = Path(path).read_bytes()
 
-    if isinstance(results, dict):
-        results = [results]
+        if not image_bytes:
+            raise ValueError("Uploaded image is empty.")
 
-    faces = []
+        image_array = np.frombuffer(
+            image_bytes,
+            dtype=np.uint8
+        )
 
-    for item in results:
+        image = cv2.imdecode(
+            image_array,
+            cv2.IMREAD_COLOR
+        )
 
-        scores = item.get("emotion", {}) or {}
+        if image is None:
+            raise ValueError("Invalid or corrupted image.")
 
-        faces.append({
-            "dominant": str(
-                item.get("dominant_emotion", "unknown")
-            ).capitalize(),
+        height, width = image.shape[:2]
 
-            "scores": {
-                str(key).capitalize(): round(
-                    float(value), 2
-                )
-                for key, value in scores.items()
-            },
+        if width < 80 or height < 80:
+            raise ValueError("Image resolution is too small.")
 
-            "region": item.get("region", {})
-        })
+        # Analyze facial expression
+        results = DeepFace.analyze(
+            img_path=image,
+            actions=["emotion"],
+            enforce_detection=True,
+            detector_backend="opencv",
+            silent=True
+        )
 
-    return faces
+        if isinstance(results, dict):
+            results = [results]
+
+        if not results:
+            raise ValueError("No face detected.")
+
+        faces = []
+
+        for item in results:
+            scores = item.get("emotion", {})
+
+            if not scores:
+                continue
+
+            faces.append({
+                "dominant": str(
+                    item.get("dominant_emotion", "unknown")
+                ).capitalize(),
+
+                "scores": {
+                    str(key).capitalize(): round(float(value), 2)
+                    for key, value in scores.items()
+                },
+
+                "region": item.get("region", {})
+            })
+
+        if not faces:
+            raise ValueError("No expression scores returned.")
+
+        return faces
+
+    except Exception:
+        logging.exception("DeepFace analysis failed")
+        raise
 
 
 # --------------------------------------------------
