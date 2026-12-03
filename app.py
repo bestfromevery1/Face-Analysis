@@ -6,13 +6,16 @@ from flask import Flask, render_template, request, redirect, url_for, flash, jso
 from werkzeug.utils import secure_filename
 
 BASE_DIR = Path(__file__).resolve().parent
-UPLOAD_DIR = Path("/tmp/uploads")
+UPLOAD_DIR = Path(
+    os.environ.get("FACE_APP_UPLOAD_DIR", "/tmp/uploads")
+)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-DB_PATH = Path("/tmp/database.db")
+DB_PATH = Path(
+    os.environ.get("FACE_APP_DB_PATH", "/tmp/database.db")
+)
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
-MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FACE_APP_SECRET", "change-this-for-local-demo")
@@ -60,28 +63,48 @@ init_db()
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
+
 def analyze_image(path):
-    # DeepFace uses a pretrained model; the first run may download model weights.
-    from deepface import DeepFace
-    results = DeepFace.analyze(
-        img_path=str(path),
-        actions=["emotion"],
-        enforce_detection=True,
-        detector_backend="opencv",
-        silent=True
-    )
-    if isinstance(results, dict):
-        results = [results]
-    faces = []
-    for item in results:
-        scores = item.get("emotion", {}) or {}
-        dominant = item.get("dominant_emotion", "unknown")
-        faces.append({
-            "dominant": str(dominant).capitalize(),
-            "scores": {str(k).capitalize(): round(float(v), 2) for k, v in scores.items()},
-            "region": item.get("region", {})
-        })
-    return faces
+    try:
+        from deepface import DeepFace
+
+        app.logger.info("Starting DeepFace analysis: %s", path.name)
+
+        results = DeepFace.analyze(
+            img_path=str(path),
+            actions=["emotion"],
+            enforce_detection=True,
+            detector_backend="opencv",
+            silent=False
+        )
+
+        if isinstance(results, dict):
+            results = [results]
+
+        faces = []
+
+        for item in results:
+            scores = item.get("emotion", {}) or {}
+            dominant = item.get("dominant_emotion", "unknown")
+
+            faces.append({
+                "dominant": str(dominant).capitalize(),
+                "scores": {
+                    str(k).capitalize(): round(float(v), 2)
+                    for k, v in scores.items()
+                },
+                "region": item.get("region", {})
+            })
+
+        if not faces:
+            raise ValueError("No face detected in uploaded image")
+
+        return faces
+
+    except Exception:
+        app.logger.exception("DEEPFACE_ANALYSIS_ERROR")
+        raise
+
 
 @app.route("/")
 def index():
