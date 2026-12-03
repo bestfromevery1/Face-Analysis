@@ -1,169 +1,411 @@
-import os, sqlite3, json
-from contextlib import contextmanager
-from datetime import datetime, timedelta
-from pathlib import Path
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
-from werkzeug.utils import secure_filename
-import logging
-from deepface import DeepFace
 
-logger = logging.getLogger(__name__)
+import os
+import json
+import sqlite3
+import logging
+import tempfile
+
+from pathlib import Path
+from datetime import datetime, timedelta
+from contextlib import contextmanager
+
+from flask import (
+    Flask, render_template, request,
+    redirect, url_for, flash, jsonify
+)
+from werkzeug.utils import secure_filename
+
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
+
 BASE_DIR = Path(__file__).resolve().parent
-UPLOAD_DIR = Path(
-    os.environ.get("FACE_APP_UPLOAD_DIR", "/tmp/uploads")
-)
+
+TEMP_DIR = Path(tempfile.gettempdir()) / "face-analysis"
+UPLOAD_DIR = TEMP_DIR / "uploads"
+
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
 DB_PATH = Path(
-    os.environ.get("FACE_APP_DB_PATH", "/tmp/database.db")
+    os.environ.get(
+        "FACE_APP_DB_PATH",
+        str(TEMP_DIR / "face_analysis.db")
+    )
 )
+
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
-MAX_UPLOAD_BYTES = 3 * 1024 * 1024
+
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("FACE_APP_SECRET", "change-this-for-local-demo")
+
+app.secret_key = os.environ.get(
+    "FACE_APP_SECRET",
+    "replace-with-a-secure-random-secret"
+)
+
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+
+logging.basicConfig(level=logging.INFO)
+
+# --------------------------------------------------
+# DATABASE
+# --------------------------------------------------
 
 @contextmanager
 def db():
-    con = sqlite3.connect(str(DB_PATH), timeout=15)
-    con.row_factory = sqlite3.Row
+    connection = sqlite3.connect(
+        str(DB_PATH),
+        timeout=20
+    )
+
+    connection.row_factory = sqlite3.Row
 
     try:
-        yield con
-        con.commit()
+        yield connection
+        connection.commit()
+
     except Exception:
-        con.rollback()
+        connection.rollback()
         raise
+
     finally:
-        con.close()
+        connection.close()
+
 
 def init_db():
-    """Create the database folder and sessions table safely; can run repeatedly."""
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with db() as con:
-        con.execute("""CREATE TABLE IF NOT EXISTS sessions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at TEXT NOT NULL,
-            filename TEXT NOT NULL,
-            dominant_expression TEXT NOT NULL,
-            scores_json TEXT NOT NULL,
-            face_count INTEGER NOT NULL CHECK (face_count >= 0)
-        )""")
-        # Fail early with a clear startup error if an unexpected/old table is present.
-        columns = {row["name"] for row in con.execute("PRAGMA table_info(sessions)").fetchall()}
-        required = {"id", "created_at", "filename", "dominant_expression", "scores_json", "face_count"}
-        missing = required - columns
-        if missing:
-            raise RuntimeError(
-                "Database table 'sessions' is missing required columns: " + ", ".join(sorted(missing))
-            )
 
-# Initialize the database during import as well as direct execution. This is required
-# when the app is served by a WSGI server (for example, Gunicorn on Render).
+    with db() as connection:
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                dominant_expression TEXT NOT NULL,
+                scores_json TEXT NOT NULL,
+                face_count INTEGER NOT NULL
+            )
+        """)
+
+
 init_db()
 
+# --------------------------------------------------
+# HELPERS
+# --------------------------------------------------
+
 def allowed_file(filename):
-    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
-def analyze_image(path):
-    try:
-        logger.info("Starting face analysis")
+    return (
+        "." in filename
+        and filename.rsplit(".", 1)[1].lower()
+        in ALLOWED_EXTENSIONS
+    )
 
-        result = DeepFace.analyze(
-            img_path=str(path),
-            actions=["emotion"],
-            detector_backend="opencv",
-            enforce_detection=True,
-            silent=True
-        )
 
-        logger.info("Face analysis completed")
+def analyze_image(image_path):
 
-        return result
+    # Import only when analysis is requested.
+    from deepface import DeepFace
 
-    except Exception:
-        logger.exception("DeepFace inference failed")
-        raise
+    results = DeepFace.analyze(
+        img_path=str(image_path),
+        actions=["emotion"],
+        enforce_detection=True,
+        detector_backend="opencv",
+        silent=True
+    )
+
+    if isinstance(results, dict):
+        results = [results]
+
+    faces = []
+
+    for item in results:
+
+        scores = item.get("emotion", {}) or {}
+
+        faces.append({
+            "dominant": str(
+                item.get("dominant_emotion", "unknown")
+            ).capitalize(),
+
+            "scores": {
+                str(key).capitalize(): round(
+                    float(value), 2
+                )
+                for key, value in scores.items()
+            },
+
+            "region": item.get("region", {})
+        })
+
+    return faces
+
+
+# --------------------------------------------------
+# HOME
+# --------------------------------------------------
 
 @app.route("/")
 def index():
-    with db() as con:
-        recent = con.execute("SELECT * FROM sessions ORDER BY id DESC LIMIT 5").fetchall()
-        total = con.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()["n"]
-        week = con.execute("SELECT COUNT(*) AS n FROM sessions WHERE created_at >= ?",
-                           ((datetime.now() - timedelta(days=7)).isoformat(timespec="seconds"),)).fetchone()["n"]
-    return render_template("index.html", recent=recent, total=total, week=week)
+
+    with db() as connection:
+
+        recent = connection.execute(
+            """
+            SELECT * FROM sessions
+            ORDER BY id DESC LIMIT 5
+            """
+        ).fetchall()
+
+        total = connection.execute(
+            "SELECT COUNT(*) AS n FROM sessions"
+        ).fetchone()["n"]
+
+        week = connection.execute(
+            """
+            SELECT COUNT(*) AS n FROM sessions
+            WHERE created_at >= ?
+            """,
+            (
+                (
+                    datetime.now() -
+                    timedelta(days=7)
+                ).isoformat(timespec="seconds"),
+            )
+        ).fetchone()["n"]
+
+    return render_template(
+        "index.html",
+        recent=recent,
+        total=total,
+        week=week
+    )
+
+
+# --------------------------------------------------
+# IMAGE ANALYSIS
+# --------------------------------------------------
 
 @app.route("/analyze", methods=["POST"])
 def analyze():
-    file = request.files.get("image")
-    if not file or not file.filename:
-        flash("Choose an image first.", "error")
+
+    uploaded_file = request.files.get("image")
+
+    if not uploaded_file or not uploaded_file.filename:
+
+        flash("Please select an image first.", "error")
+
         return redirect(url_for("index"))
-    if not allowed_file(file.filename):
-        flash("Please upload a PNG, JPG, JPEG, or WEBP image.", "error")
+
+    if not allowed_file(uploaded_file.filename):
+
+        flash(
+            "Please upload PNG, JPG, JPEG or WEBP.",
+            "error"
+        )
+
         return redirect(url_for("index"))
-    safe_name = secure_filename(file.filename)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    path = UPLOAD_DIR / f"{stamp}_{safe_name}"
-    file.save(path)
+
+    filename = secure_filename(uploaded_file.filename)
+
+    if not filename:
+        flash("Invalid filename.", "error")
+        return redirect(url_for("index"))
+
+    timestamp = datetime.now().strftime(
+        "%Y%m%d_%H%M%S_%f"
+    )
+
+    image_path = UPLOAD_DIR / f"{timestamp}_{filename}"
+
     try:
-        faces = analyze_image(path)
+
+        uploaded_file.save(image_path)
+
+        if image_path.stat().st_size > MAX_UPLOAD_BYTES:
+            raise ValueError("Image exceeds the upload limit.")
+
+        faces = analyze_image(image_path)
+
         if not faces:
             raise ValueError("No face was detected.")
-        primary = faces[0]
-        created = datetime.now().isoformat(timespec="seconds")
-        with db() as con:
-            cur = con.execute(
-                "INSERT INTO sessions(created_at, filename, dominant_expression, scores_json, face_count) VALUES(?,?,?,?,?)",
-                (created, path.name, primary["dominant"], json.dumps(primary["scores"]), len(faces))
-            )
-            session_id = cur.lastrowid
-        return render_template("result.html", faces=faces, filename=path.name, session_id=session_id, created=created)
-    except Exception:
-      app.logger.exception("IMAGE_ANALYSIS_REQUEST_FAILED")
 
-    return jsonify({
-        "success": False,
-        "error": "Face analysis failed. Please try again.",
-        "message": "Check server logs for the actual failure."
-    }), 500
-    if "No face" in str(exc) or "Face could not be detected" in str(exc):
-            message = "No face was detected. Try a clear, front-facing photo with good lighting."
-    flash(message, "error")
-    try:
-            path.unlink(missing_ok=True)
-    except Exception:
-            pass
-    return redirect(url_for("index"))
+        primary = faces[0]
+
+        created = datetime.now().isoformat(
+            timespec="seconds"
+        )
+
+        with db() as connection:
+
+            cursor = connection.execute(
+                """
+                INSERT INTO sessions (
+                    created_at,
+                    filename,
+                    dominant_expression,
+                    scores_json,
+                    face_count
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    created,
+                    filename,
+                    primary["dominant"],
+                    json.dumps(primary["scores"]),
+                    len(faces)
+                )
+            )
+
+            session_id = cursor.lastrowid
+
+        return render_template(
+            "result.html",
+            faces=faces,
+            filename=filename,
+            session_id=session_id,
+            created=created
+        )
+
+    except Exception as error:
+
+        app.logger.exception(
+            "Face analysis failed: %s", error
+        )
+
+        if "No face" in str(error):
+            message = (
+                "No face detected. "
+                "Try a clear front-facing photograph."
+            )
+        else:
+            message = (
+                "Analysis failed. Please try another "
+                "image or try again later."
+            )
+
+        flash(message, "error")
+
+        return redirect(url_for("index"))
+
+    finally:
+
+        try:
+            image_path.unlink(missing_ok=True)
+        except OSError:
+            app.logger.warning(
+                "Could not remove temporary upload."
+            )
+
+
+# --------------------------------------------------
+# CAMERA
+# --------------------------------------------------
 
 @app.route("/camera", methods=["POST"])
 def camera():
-    # Browser camera sends a captured JPEG frame in the same image upload format.
+
     return analyze()
+
+
+# --------------------------------------------------
+# REPORTS
+# --------------------------------------------------
 
 @app.route("/reports")
 def reports():
-    since = (datetime.now() - timedelta(days=7)).isoformat(timespec="seconds")
-    with db() as con:
-        rows = con.execute("SELECT * FROM sessions WHERE created_at >= ? ORDER BY created_at DESC", (since,)).fetchall()
-        total = con.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()["n"]
+
+    since = (
+        datetime.now() - timedelta(days=7)
+    ).isoformat(timespec="seconds")
+
+    with db() as connection:
+
+        rows = connection.execute(
+            """
+            SELECT * FROM sessions
+            WHERE created_at >= ?
+            ORDER BY created_at DESC
+            """,
+            (since,)
+        ).fetchall()
+
+        total = connection.execute(
+            "SELECT COUNT(*) AS n FROM sessions"
+        ).fetchone()["n"]
+
     counts = {}
+
     for row in rows:
-        counts[row["dominant_expression"]] = counts.get(row["dominant_expression"], 0) + 1
-    return render_template("reports.html", rows=rows, counts=counts, total=total)
+
+        expression = row["dominant_expression"]
+
+        counts[expression] = (
+            counts.get(expression, 0) + 1
+        )
+
+    return render_template(
+        "reports.html",
+        rows=rows,
+        counts=counts,
+        total=total
+    )
+
+
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "app": "Face Analysis", "model": "DeepFace emotion analysis"})
+
+    return jsonify({
+        "status": "ok",
+        "app": "Face Analysis",
+        "model": "DeepFace emotion analysis"
+    })
+
+
+# --------------------------------------------------
+# ERROR HANDLERS
+# --------------------------------------------------
 
 @app.errorhandler(413)
-def too_large(_):
-    flash("Image is too large. Maximum upload size is 8 MB.", "error")
+def file_too_large(error):
+
+    flash(
+        "Image is too large. Maximum size is 8 MB.",
+        "error"
+    )
+
     return redirect(url_for("index"))
 
+
+@app.errorhandler(500)
+def internal_error(error):
+
+    app.logger.exception("Internal server error")
+
+    return jsonify({
+        "status": "error",
+        "message": "An internal server error occurred."
+    }), 500
+
+
+# --------------------------------------------------
+# LOCAL DEVELOPMENT
+# --------------------------------------------------
+
 if __name__ == "__main__":
-    host = os.environ.get("FACE_APP_HOST", "127.0.0.1")
-    port = int(os.environ.get("PORT", "5000"))
-    app.run(host=host, port=port, debug=False)
+
+    app.run(
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", 5000)),
+        debug=False
+    )
