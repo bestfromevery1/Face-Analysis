@@ -36,7 +36,7 @@ DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 
-MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_UPLOAD_BYTES = 4* 1024 * 1024
 
 app = Flask(__name__)
 
@@ -319,10 +319,10 @@ def analyze():
                 "Try a clear front-facing photograph."
             )
         else:
-            message = (
-                "Analysis failed. Please try another "
-                "image or try again later."
-            )
+         message = (
+        f"Analysis failed: {type(error).__name__}: "
+        f"{str(error)[:300]}"
+        )
 
         flash(message, "error")
 
@@ -410,16 +410,13 @@ def health():
 # ERROR HANDLERS
 # --------------------------------------------------
 
+
 @app.errorhandler(413)
 def file_too_large(error):
-
-    flash(
-        "Image is too large. Maximum size is 8 MB.",
-        "error"
-    )
-
-    return redirect(url_for("index"))
-
+    return jsonify({
+        "status": "error",
+        "message": "Image too large. Please upload an image smaller than 4 MB."
+    }), 413
 
 @app.errorhandler(500)
 def internal_error(error):
@@ -443,3 +440,37 @@ if __name__ == "__main__":
         port=int(os.environ.get("PORT", 5000)),
         debug=False
     )
+
+
+@app.route("/debug/runtime")
+def debug_runtime():
+
+    import importlib
+    import sys
+
+    modules = [
+        "numpy",
+        "cv2",
+        "deepface",
+        "tensorflow"
+    ]
+
+    results = {}
+
+    for module in modules:
+        try:
+            imported = importlib.import_module(module)
+            results[module] = {
+                "loaded": True,
+                "version": getattr(imported, "__version__", "unknown")
+            }
+        except Exception as exc:
+            results[module] = {
+                "loaded": False,
+                "error": f"{type(exc).__name__}: {str(exc)[:250]}"
+            }
+
+    return jsonify({
+        "python": sys.version,
+        "modules": results
+    })
