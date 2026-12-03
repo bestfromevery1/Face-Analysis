@@ -8,7 +8,7 @@ from werkzeug.utils import secure_filename
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = Path("/tmp/uploads")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = Path("/tmp/app.db")
+DB_PATH = "/tmp/database.db"
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
@@ -18,9 +18,10 @@ app.secret_key = os.environ.get("FACE_APP_SECRET", "change-this-for-local-demo")
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 
 @contextmanager
-@contextmanager
 def db():
     con = sqlite3.connect(str(DB_PATH), timeout=15)
+    con.row_factory = sqlite3.Row
+
     try:
         yield con
         con.commit()
