@@ -4,7 +4,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
 from werkzeug.utils import secure_filename
+import logging
+from deepface import DeepFace
 
+logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = Path(
     os.environ.get("FACE_APP_UPLOAD_DIR", "/tmp/uploads")
@@ -15,7 +18,7 @@ DB_PATH = Path(
 )
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
-MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+MAX_UPLOAD_BYTES = 3 * 1024 * 1024
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FACE_APP_SECRET", "change-this-for-local-demo")
@@ -63,48 +66,25 @@ init_db()
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
-
 def analyze_image(path):
     try:
-        from deepface import DeepFace
+        logger.info("Starting face analysis")
 
-        app.logger.info("Starting DeepFace analysis: %s", path.name)
-
-        results = DeepFace.analyze(
+        result = DeepFace.analyze(
             img_path=str(path),
             actions=["emotion"],
-            enforce_detection=True,
             detector_backend="opencv",
-            silent=False
+            enforce_detection=True,
+            silent=True
         )
 
-        if isinstance(results, dict):
-            results = [results]
+        logger.info("Face analysis completed")
 
-        faces = []
-
-        for item in results:
-            scores = item.get("emotion", {}) or {}
-            dominant = item.get("dominant_emotion", "unknown")
-
-            faces.append({
-                "dominant": str(dominant).capitalize(),
-                "scores": {
-                    str(k).capitalize(): round(float(v), 2)
-                    for k, v in scores.items()
-                },
-                "region": item.get("region", {})
-            })
-
-        if not faces:
-            raise ValueError("No face detected in uploaded image")
-
-        return faces
+        return result
 
     except Exception:
-        app.logger.exception("DEEPFACE_ANALYSIS_ERROR")
+        logger.exception("DeepFace inference failed")
         raise
-
 
 @app.route("/")
 def index():
@@ -141,18 +121,22 @@ def analyze():
             )
             session_id = cur.lastrowid
         return render_template("result.html", faces=faces, filename=path.name, session_id=session_id, created=created)
-    except Exception as exc:
-        # Keep technical details in server logs; show a safe, actionable message to the user.
-        app.logger.exception("Analysis failed")
-        message = "Analysis could not complete. Try a clear, front-facing photo with good lighting."
-        if "No face" in str(exc) or "Face could not be detected" in str(exc):
+    except Exception:
+      app.logger.exception("IMAGE_ANALYSIS_REQUEST_FAILED")
+
+    return jsonify({
+        "success": False,
+        "error": "Face analysis failed. Please try again.",
+        "message": "Check server logs for the actual failure."
+    }), 500
+    if "No face" in str(exc) or "Face could not be detected" in str(exc):
             message = "No face was detected. Try a clear, front-facing photo with good lighting."
-        flash(message, "error")
-        try:
+    flash(message, "error")
+    try:
             path.unlink(missing_ok=True)
-        except Exception:
+    except Exception:
             pass
-        return redirect(url_for("index"))
+    return redirect(url_for("index"))
 
 @app.route("/camera", methods=["POST"])
 def camera():
